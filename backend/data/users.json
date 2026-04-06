@@ -1,0 +1,16 @@
+[
+  {
+    "id": "1774798764948",
+    "name": "Test User",
+    "email": "testuser@example.com",
+    "password": "pass1234",
+    "createdAt": "2026-03-29T15:39:24.948Z"
+  },
+  {
+    "id": "1774799002005",
+    "name": "nisha",
+    "email": "nisha001711@gmail.com",
+    "password": "nisha",
+    "createdAt": "2026-03-29T15:43:22.005Z"
+  }
+]
