@@ -3,17 +3,31 @@ import { useNavigate } from 'react-router-dom'
 import BottomNav from '../components/BottomNav'
 import Button from '../components/Button'
 import Card from '../components/Card'
-import { getUser } from '../utils/storage'
+import { getRecentProjects, getUser } from '../utils/storage'
 
-const recentProjects = [
-  { id: 1, title: 'Scandinavian Living Room', updated: '2h ago' },
-  { id: 2, title: 'Minimal Bedroom Refresh', updated: 'Yesterday' },
-  { id: 3, title: 'Warm Tone Workspace', updated: '2 days ago' },
-]
+function formatUpdatedAt(timestamp) {
+  const time = Number(timestamp || 0)
+  if (!time) {
+    return 'just now'
+  }
+
+  const deltaMs = Date.now() - time
+  const minutes = Math.floor(deltaMs / 60000)
+  const hours = Math.floor(deltaMs / 3600000)
+  const days = Math.floor(deltaMs / 86400000)
+
+  if (minutes < 1) return 'just now'
+  if (minutes < 60) return `${minutes}m ago`
+  if (hours < 24) return `${hours}h ago`
+  if (days < 7) return `${days}d ago`
+
+  return new Date(time).toLocaleDateString()
+}
 
 function HomePage() {
   const navigate = useNavigate()
   const [name] = useState(() => getUser()?.name || 'Designer')
+  const [recentProjects] = useState(() => getRecentProjects())
 
   const greeting = useMemo(() => {
     const hour = new Date().getHours()
@@ -74,21 +88,33 @@ function HomePage() {
           <button
             type="button"
             className="text-xs font-semibold text-teal-600 transition hover:text-teal-700"
-            onClick={() => window.alert('Projects list expansion coming soon.')}
+            onClick={() => window.alert('Project history is shown below.')}
           >
             View all
           </button>
         </div>
-        {recentProjects.map((project, index) => (
-          <Card
-            key={project.id}
-            className="animate-floatIn"
-            style={{ animationDelay: `${index * 80}ms`, animationFillMode: 'backwards' }}
-          >
-            <p className="font-medium text-slate-800">{project.title}</p>
-            <p className="mt-1 text-xs text-slate-500">Updated {project.updated}</p>
+        {recentProjects.length === 0 ? (
+          <Card>
+            <p className="text-sm text-slate-600">No generated projects yet. Create one with AI Assistant to see it here.</p>
           </Card>
-        ))}
+        ) : (
+          recentProjects.map((project, index) => (
+            <Card
+              key={project.id}
+              className="animate-floatIn"
+              style={{ animationDelay: `${index * 80}ms`, animationFillMode: 'backwards' }}
+            >
+              <p className="font-medium text-slate-800">{project.title}</p>
+              <p className="mt-1 text-xs text-slate-500">
+                {project.roomLengthFt}ft x {project.roomBreadthFt}ft • {project.aesthetic || 'style'}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">
+                Est. Cost: ${project.budgetEstimate || project.targetBudget || 0}
+              </p>
+              <p className="mt-1 text-xs text-slate-500">Updated {formatUpdatedAt(project.updatedAt)}</p>
+            </Card>
+          ))
+        )}
       </section>
 
       <BottomNav active="home" />

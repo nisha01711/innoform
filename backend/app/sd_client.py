@@ -1,4 +1,5 @@
 import base64
+import binascii
 import asyncio
 import hashlib
 import io
@@ -24,24 +25,24 @@ CACHE_DIR = os.path.join(os.path.dirname(__file__), "..", "..", "generated_cache
 
 GENERATION_PROFILES = {
     "fast": {
-        "steps": int(os.getenv("SD_FAST_STEPS", "5")),
+        "steps": int(os.getenv("SD_FAST_STEPS", "8")),
         "cfg_scale": float(os.getenv("SD_FAST_CFG_SCALE", "6.8")),
-        "width": int(os.getenv("SD_FAST_WIDTH", "288")),
-        "height": int(os.getenv("SD_FAST_HEIGHT", "288")),
+        "width": int(os.getenv("SD_FAST_WIDTH", "320")),
+        "height": int(os.getenv("SD_FAST_HEIGHT", "320")),
         "sampler_name": os.getenv("SD_FAST_SAMPLER", "Euler"),
     },
     "balanced": {
-        "steps": int(os.getenv("SD_BALANCED_STEPS", "10")),
+        "steps": int(os.getenv("SD_BALANCED_STEPS", "18")),
         "cfg_scale": float(os.getenv("SD_BALANCED_CFG_SCALE", "7.0")),
-        "width": int(os.getenv("SD_BALANCED_WIDTH", "384")),
-        "height": int(os.getenv("SD_BALANCED_HEIGHT", "384")),
+        "width": int(os.getenv("SD_BALANCED_WIDTH", "512")),
+        "height": int(os.getenv("SD_BALANCED_HEIGHT", "512")),
         "sampler_name": os.getenv("SD_BALANCED_SAMPLER", "DPM++ 2M Karras"),
     },
     "quality": {
-        "steps": int(os.getenv("SD_QUALITY_STEPS", "14")),
+        "steps": int(os.getenv("SD_QUALITY_STEPS", "24")),
         "cfg_scale": float(os.getenv("SD_QUALITY_CFG_SCALE", "7.2")),
-        "width": int(os.getenv("SD_QUALITY_WIDTH", "448")),
-        "height": int(os.getenv("SD_QUALITY_HEIGHT", "448")),
+        "width": int(os.getenv("SD_QUALITY_WIDTH", "640")),
+        "height": int(os.getenv("SD_QUALITY_HEIGHT", "640")),
         "sampler_name": os.getenv("SD_QUALITY_SAMPLER", "DPM++ 2M Karras"),
     },
 }
@@ -169,6 +170,8 @@ def build_prompt(
     color_theme: str,
     room_size_sq_ft: float,
     target_budget: float,
+    furniture_layout: dict[str, str] | None = None,
+    layout_prompt: str = "",
 ) -> str:
     """Build a detailed interior prompt from user inputs."""
 
@@ -181,27 +184,51 @@ def build_prompt(
         "dining": "dining room",
     }
 
-    layout_map = {
-        "living": "sofa against wall, centered coffee table, TV wall opposite seating, clear walking space",
-        "bedroom": "bed against wall, bedside tables on both sides, wardrobe placement with clear walking space",
-        "kitchen": "countertop work triangle, cabinets aligned to walls, clear aisle space",
-        "bathroom": "vanity against wall, shower zone clearly separated, clear circulation path",
-        "office": "desk against wall, ergonomic chair placement, unobstructed walking area",
-        "dining": "dining table centered, chairs with pull-out clearance, clear walking space around table",
-    }
-
     room_desc = room_descriptors.get(room_type.lower(), f"{room_type} room")
-    layout_details = layout_map.get(room_type.lower(), "furniture aligned to walls with clear walking space")
+    layout_details = build_layout_description(furniture_layout)
 
     size_details = f"room size about {int(room_size_sq_ft)} square feet" if room_size_sq_ft > 0 else "realistic room dimensions"
 
     budget_details = "premium finishes" if target_budget > 50000 else "balanced practical finishes"
 
-    return (
+    prompt = (
         f"{style_name} style {room_desc}, {color_theme} color theme, {size_details}, "
-        f"{layout_details}, {budget_details}, full room composition, realistic furniture proportions, "
+        f"{layout_details}, {budget_details}, "
+        "respect room dimensions and maintain realistic furniture scale, "
+        "preserve clear walking pathways and usable circulation space, "
+        "ensure practical arrangement with no overlapping furniture, "
+        "full room composition, realistic furniture proportions, "
         "photorealistic, interior design, architectural visualization, sharp focus, 4k"
     )
+
+    if layout_prompt.strip():
+        prompt += f", {layout_prompt.strip()}"
+
+    return prompt
+
+
+def build_layout_description(furniture_layout: dict[str, str] | None) -> str:
+    """Convert user furniture placement input into a natural language layout sentence."""
+    fallback = "simple functional layout with furniture aligned to walls, clear walking space, and proper spacing"
+    if not furniture_layout:
+        return fallback
+
+    phrases: list[str] = []
+    for item, placement in furniture_layout.items():
+        item_name = str(item or "").strip().lower()
+        placement_text = str(placement or "").strip().lower()
+        if not item_name or not placement_text:
+            continue
+
+        if placement_text.startswith(("against", "near", "left", "right", "center", "middle", "beside", "along", "in ", "on ", "at ")):
+            phrases.append(f"{item_name} placed {placement_text}")
+        else:
+            phrases.append(f"{item_name} placed in {placement_text}")
+
+    if not phrases:
+        return fallback
+
+    return f"{', '.join(phrases)}, with proper spacing and clear walking space"
 
 
 def build_negative_prompt() -> str:
@@ -220,6 +247,7 @@ async def generate_image(
     init_image_base64: Optional[str] = None,
     denoising_strength: Optional[float] = None,
     seed: Optional[int] = None,
+    layout_mode: bool = False,
 ) -> Optional[str]:
     """
     Call Stable Diffusion WebUI API to generate an image.
@@ -234,12 +262,11 @@ async def generate_image(
         return None
 
     profile_settings = _get_profile_settings(quality_profile)
-    resolved_steps = steps if steps is not None else 25
-    resolved_cfg = cfg_scale if cfg_scale is not None else 7.0
-    resolved_width = width if width is not None else 512
-    resolved_height = height if height is not None else 512
-    resolved_sampler = str(profile_settings["sampler_name"]) if profile_settings.get("sampler_name") else "DPM++ 2M Karras"
-    resolved_sampler = "DPM++ 2M Karras"
+    resolved_steps = steps if steps is not None else int(profile_settings.get("steps", SD_DEFAULT_STEPS))
+    resolved_cfg = cfg_scale if cfg_scale is not None else float(profile_settings.get("cfg_scale", SD_DEFAULT_CFG_SCALE))
+    resolved_width = width if width is not None else int(profile_settings.get("width", SD_DEFAULT_WIDTH))
+    resolved_height = height if height is not None else int(profile_settings.get("height", SD_DEFAULT_HEIGHT))
+    resolved_sampler = str(profile_settings.get("sampler_name") or "DPM++ 2M Karras")
 
     init_image_fingerprint = ""
     if init_image_base64:
@@ -286,8 +313,15 @@ async def generate_image(
             "preserve perspective and layout, clear walking space"
         )
         payload["init_images"] = [normalize_image_base64(init_image_base64)]
-        raw_denoise = denoising_strength if denoising_strength is not None else 0.45
-        payload["denoising_strength"] = min(0.5, max(0.4, float(raw_denoise)))
+        
+        # For layout-controlled generation, use much lower denoising to enforce exact furniture placement
+        if layout_mode:
+            raw_denoise = denoising_strength if denoising_strength is not None else 0.20
+            payload["denoising_strength"] = min(0.28, max(0.10, float(raw_denoise)))  # Much stricter control
+        else:
+            raw_denoise = denoising_strength if denoising_strength is not None else 0.45
+            payload["denoising_strength"] = min(0.5, max(0.4, float(raw_denoise)))
+        
         payload["resize_mode"] = 0
         payload["seed"] = -1
     
@@ -324,17 +358,51 @@ async def save_image_to_file(
 ) -> str:
     """Save base64 image to file and return the filepath."""
     
+    if not image_base64:
+        raise ValueError("Image base64 string is empty")
+    
     models_dir = os.path.join(os.path.dirname(__file__), "..", "generated_images")
     os.makedirs(models_dir, exist_ok=True)
 
     normalized_base64 = normalize_image_base64(image_base64)
     
-    # Decode base64 to bytes
-    image_bytes = base64.b64decode(normalized_base64)
+    if not normalized_base64:
+        raise ValueError("Failed to normalize base64 image string")
+    
+    try:
+        # Decode base64 to bytes with validation
+        # Add padding if needed
+        padding_needed = len(normalized_base64) % 4
+        if padding_needed:
+            normalized_base64 += '=' * (4 - padding_needed)
+        
+        image_bytes = base64.b64decode(normalized_base64, validate=True)
+        
+        if not image_bytes:
+            raise ValueError("Decoded image bytes are empty")
+            
+    except base64.binascii.Error as e:
+        raise ValueError(f"Invalid base64 string: {str(e)}")
+    except Exception as e:
+        raise ValueError(f"Failed to decode base64 image: {str(e)}")
+    
+    # Sanitize filename to prevent path traversal and invalid characters
+    filename = filename.replace('\\', '_').replace('/', '_').replace('..', '_')
+    if not filename.endswith('.png'):
+        filename = filename + '.png' if not filename.endswith('.') else filename[:-1] + '.png'
     
     # Save to file
     filepath = os.path.join(models_dir, filename)
-    with open(filepath, "wb") as f:
-        f.write(image_bytes)
+    
+    try:
+        with open(filepath, "wb") as f:
+            f.write(image_bytes)
+        
+        # Verify file was written
+        if not os.path.exists(filepath) or os.path.getsize(filepath) == 0:
+            raise IOError(f"Failed to write image file: {filepath}")
+            
+    except IOError as e:
+        raise IOError(f"Failed to save image to {filepath}: {str(e)}")
     
     return filepath
